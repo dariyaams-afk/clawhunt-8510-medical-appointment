@@ -1,0 +1,277 @@
+{
+  "bookingRules": {
+    "ageRange": [
+      0,
+      120
+    ],
+    "bookingIdFormat": "BK-YYYYMMDD-XXXX（XXXX 为 4 位大写字母数字校验段）",
+    "cancelRule": "取消预约后释放号源，该时段余号 +1",
+    "duplicateRule": "同一手机号 + 同一医生 + 同一日期 + 同一时段，已有未取消预约时拦截重复提交",
+    "nameLength": [
+      2,
+      20
+    ],
+    "phonePattern": "^1[3-9]\\d{9}$",
+    "queueNumberFormat": "上午 A### / 下午 P###，按时段序号与已占号数推导",
+    "visitTypes": [
+      "初诊",
+      "复诊",
+      "体检咨询"
+    ]
+  },
+  "clinic": {
+    "address": "虚构地址：青岚市云栖区梧桐路 88 号（示例）",
+    "name": "青岚综合门诊部",
+    "openHours": "周一至周六 08:00–17:30，周日部分医生出诊",
+    "phone": "400-000-0000（虚构示例号码）",
+    "slogan": "提前预约，到院少等候"
+  },
+  "departments": [
+    {
+      "desc": "高血压、糖尿病、呼吸与消化系统常见病",
+      "id": "internal",
+      "name": "内科"
+    },
+    {
+      "desc": "普外、骨关节与体表肿物评估",
+      "id": "surgery",
+      "name": "外科"
+    },
+    {
+      "desc": "儿童发热、咳嗽、生长发育咨询",
+      "id": "pediatrics",
+      "name": "儿科"
+    },
+    {
+      "desc": "视力检查、干眼与眼底筛查",
+      "id": "ophthalmology",
+      "name": "眼科"
+    }
+  ],
+  "doctors": [
+    {
+      "departmentId": "internal",
+      "fee": 35,
+      "id": "d01",
+      "intro": "从事内科临床 18 年，擅长慢病长期随访与用药调整。",
+      "name": "林晚晴",
+      "periods": [
+        "am",
+        "pm"
+      ],
+      "slotCapacity": 4,
+      "specialties": [
+        "高血压",
+        "糖尿病",
+        "慢病管理"
+      ],
+      "title": "主任医师",
+      "workdays": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "departmentId": "internal",
+      "fee": 25,
+      "id": "d02",
+      "intro": "关注呼吸与消化系统常见病，讲解细致。",
+      "name": "周牧遥",
+      "periods": [
+        "am",
+        "pm"
+      ],
+      "slotCapacity": 4,
+      "specialties": [
+        "呼吸道感染",
+        "哮喘",
+        "胃肠不适"
+      ],
+      "title": "副主任医师",
+      "workdays": [
+        1,
+        3,
+        5,
+        6
+      ]
+    },
+    {
+      "departmentId": "surgery",
+      "fee": 35,
+      "id": "d03",
+      "intro": "普外科方向，擅长术前评估与术后康复指导。",
+      "name": "沈砚秋",
+      "periods": [
+        "am"
+      ],
+      "slotCapacity": 3,
+      "specialties": [
+        "普外评估",
+        "体表肿物",
+        "术后复查"
+      ],
+      "title": "主任医师",
+      "workdays": [
+        2,
+        4,
+        6
+      ]
+    },
+    {
+      "departmentId": "surgery",
+      "fee": 20,
+      "id": "d04",
+      "intro": "运动医学背景，重视功能康复训练。",
+      "name": "顾长宁",
+      "periods": [
+        "am",
+        "pm"
+      ],
+      "slotCapacity": 4,
+      "specialties": [
+        "骨关节疼痛",
+        "运动损伤",
+        "腰背痛"
+      ],
+      "title": "主治医师",
+      "workdays": [
+        1,
+        2,
+        4,
+        5
+      ]
+    },
+    {
+      "departmentId": "pediatrics",
+      "fee": 25,
+      "id": "d05",
+      "intro": "儿科临床 12 年，擅长与家长沟通病情。",
+      "name": "苏小满",
+      "periods": [
+        "am",
+        "pm"
+      ],
+      "slotCapacity": 5,
+      "specialties": [
+        "儿童发热",
+        "咳嗽",
+        "过敏"
+      ],
+      "title": "副主任医师",
+      "workdays": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "departmentId": "pediatrics",
+      "fee": 20,
+      "id": "d06",
+      "intro": "关注儿童生长发育评估与营养指导。",
+      "name": "陆则明",
+      "periods": [
+        "am"
+      ],
+      "slotCapacity": 4,
+      "specialties": [
+        "生长发育",
+        "营养咨询",
+        "疫苗咨询"
+      ],
+      "title": "主治医师",
+      "workdays": [
+        3,
+        5,
+        0
+      ]
+    },
+    {
+      "departmentId": "ophthalmology",
+      "fee": 25,
+      "id": "d07",
+      "intro": "擅长干眼综合治疗与青少年屈光筛查。",
+      "name": "江雪遥",
+      "periods": [
+        "am",
+        "pm"
+      ],
+      "slotCapacity": 4,
+      "specialties": [
+        "干眼",
+        "视疲劳",
+        "屈光检查"
+      ],
+      "title": "副主任医师",
+      "workdays": [
+        1,
+        3,
+        4,
+        6
+      ]
+    },
+    {
+      "departmentId": "ophthalmology",
+      "fee": 20,
+      "id": "d08",
+      "intro": "眼底病方向，重视慢病相关眼部并发症筛查。",
+      "name": "韩清晏",
+      "periods": [
+        "am",
+        "pm"
+      ],
+      "slotCapacity": 3,
+      "specialties": [
+        "眼底筛查",
+        "白内障评估",
+        "青光眼随访"
+      ],
+      "title": "主治医师",
+      "workdays": [
+        2,
+        5,
+        0
+      ]
+    }
+  ],
+  "meta": {
+    "fictional": true,
+    "note": "本文件全部机构、科室、医生、排班与号源均为原创虚构，不对应任何真实机构或个人。参考成品 03-参考成品/app.js 内嵌同构数据（DEPARTMENTS / DOCTORS / SLOT_TEMPLATES），字段与取值与本文件一致，修改任一处须同步另一处。",
+    "title": "青岚综合门诊部 · 医疗预约站输入素材",
+    "version": "1.0.0"
+  },
+  "scheduleRules": {
+    "baseBookedRule": "演示用已占号数由 doctorId+日期+时段的确定性哈希生成（0..slotCapacity），保证同一时段每次打开余号一致；用户本地预约在此基础上继续扣减",
+    "bookingWindowDays": 14,
+    "fullSlotRule": "余号为 0 的时段不可预约",
+    "pastSlotRule": "所选日期为今天时，开始时间早于或等于当前时间的时段不可预约",
+    "slotTemplates": {
+      "am": [
+        "08:00",
+        "08:30",
+        "09:00",
+        "09:30",
+        "10:00",
+        "10:30",
+        "11:00",
+        "11:30"
+      ],
+      "pm": [
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30",
+        "17:00"
+      ]
+    },
+    "workdayEncoding": "0=周日，1=周一，…，6=周六，与 JavaScript Date.getDay() 一致"
+  }
+}
