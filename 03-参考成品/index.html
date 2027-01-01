@@ -21,7 +21,8 @@
     </div>
     <div class="site-header__meta">
       <p>门诊时间：周一至周六 08:00–17:30，周日部分医生出诊</p>
-      <p>咨询电话：400-000-0000（虚构示例）</p>
+      <p>咨询电话：400-000-0000（虚构示例号码）</p>
+      <a class="bookings-link" href="#my-title">查看我的预约</a>
     </div>
   </div>
 </header>
@@ -29,14 +30,16 @@
 <main id="main" class="container" tabindex="-1">
   <section class="hero" aria-labelledby="hero-title">
     <h1 id="hero-title">在线预约挂号</h1>
-    <p>可预约未来 14 天号源。选择科室与日期，点选医生时段后填写就诊人信息即可完成预约；本站为虚构演示，不产生真实医疗服务，不在线收款。</p>
-    <ol class="steps" aria-label="预约步骤">
-      <li><span>1</span>选科室与日期</li>
-      <li><span>2</span>选医生时段</li>
-      <li><span>3</span>填信息并确认</li>
-      <li><span>4</span>凭预约号到院</li>
+    <p>可预约 14 天内的号源（含今天）。选择科室、日期和医生时段，填写就诊人信息，核对后确认提交。本站为虚构演示，不提供真实医疗服务，不在线收款。</p>
+    <ol class="steps" role="list" aria-label="预约步骤">
+      <li><span aria-hidden="true">1</span>选科室与日期</li>
+      <li><span aria-hidden="true">2</span>选医生时段</li>
+      <li><span aria-hidden="true">3</span>填信息并确认</li>
+      <li><span aria-hidden="true">4</span>凭预约号到院</li>
     </ol>
   </section>
+
+  <noscript><p class="empty-state" role="alert">需要启用 JavaScript 才能查看号源并完成预约。</p></noscript>
 
   <section class="toolbar" aria-label="筛选与搜索">
     <div id="dept-tabs" class="dept-tabs" role="group" aria-label="科室筛选"></div>
@@ -49,21 +52,23 @@
   </section>
 
   <section aria-labelledby="date-title">
-    <h2 id="date-title" class="section-title">选择就诊日期（未来 14 天）</h2>
+    <h2 id="date-title" class="section-title">选择就诊日期（含今天共 14 天）</h2>
     <div id="date-strip" class="date-strip" role="group" aria-label="日期选择"></div>
-    <p id="slot-stats" class="slot-stats" aria-live="polite"></p>
+    <p id="slot-stats" class="slot-stats" aria-live="polite" aria-atomic="true"></p>
   </section>
 
   <div class="layout">
     <section aria-labelledby="doctor-title" class="layout__main">
       <h2 id="doctor-title" class="section-title">医生与号源</h2>
-      <p id="empty-state" class="empty-state" hidden></p>
-      <div id="doctor-list" class="doctor-list"></div>
+      <p id="empty-state" class="empty-state" role="status" aria-live="polite" hidden></p>
+      <div id="doctor-list" class="doctor-list" role="group" aria-labelledby="doctor-title"></div>
     </section>
 
     <aside id="booking-panel" class="panel layout__side" aria-labelledby="panel-title">
       <h2 id="panel-title" class="section-title">填写预约信息</h2>
-      <div id="panel-summary" class="panel__summary" aria-live="polite"></div>
+      <div id="panel-summary" class="panel__summary" aria-live="polite" aria-atomic="true"></div>
+      <p id="storage-warning" class="storage-warning" role="alert"></p>
+      <p id="error-time" class="field-error" role="alert"></p>
 
       <form id="booking-form" novalidate>
         <div class="field">
@@ -75,7 +80,7 @@
         <div class="field">
           <label for="field-phone">手机号 <span aria-hidden="true">*</span></label>
           <input id="field-phone" name="phone" type="tel" inputmode="numeric"
-                 autocomplete="tel" maxlength="11"
+                 autocomplete="tel"
                  aria-describedby="error-phone" aria-required="true" placeholder="11 位手机号">
           <p id="error-phone" class="field-error" role="alert"></p>
         </div>
@@ -104,12 +109,12 @@
                     placeholder="简要描述不适部位与持续时间，请勿填写身份证号等敏感信息"></textarea>
           <p id="error-note" class="field-error" role="alert"></p>
         </div>
-        <button type="submit" class="btn btn--primary btn--block">核对预约信息</button>
+        <button type="submit" id="review-submit" class="btn btn--primary btn--block" aria-describedby="error-time" disabled>核对预约信息</button>
         <p class="hint">提交前会进入确认页汇总核对；同一手机号不能重复预约同一医生同一时段。</p>
       </form>
 
       <section id="confirm-box" class="confirm-box" aria-labelledby="confirm-title" hidden>
-        <h3 id="confirm-title">请确认预约信息</h3>
+        <h3 id="confirm-title" tabindex="-1">请确认预约信息</h3>
         <dl id="confirm-summary" class="confirm-summary"></dl>
         <div class="confirm-actions">
           <button type="button" id="confirm-back" class="btn btn--ghost">返回修改</button>
@@ -120,8 +125,8 @@
   </div>
 
   <section id="my-bookings-section" aria-labelledby="my-title">
-    <h2 id="my-title" class="section-title">我的预约</h2>
-    <p id="my-empty" class="empty-state">暂无预约记录。完成预约后会显示在这里，刷新页面不会丢失。</p>
+    <h2 id="my-title" class="section-title" tabindex="-1">我的预约</h2>
+    <p id="my-empty" class="empty-state">暂无预约记录。完成预约后，预约凭证和取消入口将在这里显示。</p>
     <ul id="my-bookings" class="booking-list"></ul>
   </section>
 
@@ -129,7 +134,9 @@
     <h2 id="notice-title" class="section-title">就诊须知</h2>
     <ul>
       <li>请提前 15 分钟凭预约号到院签到，过号需重新排队。</li>
-      <li>如需改期，请先取消原预约再重新预约；取消后号源立即释放。</li>
+      <li>预约时间以本机当地时间为准，时段开始前可预约或取消。</li>
+      <li>如需改期，请先取消原预约再重新预约。取消后号源立即释放。</li>
+      <li>挂号费到院支付，本站不在线收款。预约数据仅存本机浏览器。</li>
       <li>急危重症请直接前往急诊或拨打急救电话，不要等待门诊预约。</li>
       <li>本页面为虚构演示数据，不对应任何真实机构、医生或号源。</li>
     </ul>
@@ -138,12 +145,13 @@
 
 <footer class="site-footer">
   <div class="container">
-    <p>青岚综合门诊部（虚构） · 青岚市云栖区梧桐路 88 号（示例地址）</p>
-    <p>预约记录仅保存在本机浏览器 localStorage，不上传任何服务器。</p>
+    <p>青岚综合门诊部（虚构） · 虚构地址：青岚市云栖区梧桐路 88 号（示例）</p>
+    <p>预约数据仅保存在本机浏览器，不上传服务器。本站不在线收款，挂号费到院支付。</p>
+    <p>正常情况下使用 localStorage 保存记录。存储不可用时，仅在当前页面临时保留更改。</p>
   </div>
 </footer>
 
-<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script src="app.js"></script>
 </body>

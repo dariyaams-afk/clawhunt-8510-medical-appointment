@@ -88,7 +88,7 @@ function baseBooked(doctor, dateStr, time) {
 /** 统计本地未取消预约对某时段的占用数 */
 function localBookedCount(bookings, doctorId, dateStr, time) {
   return (bookings || []).filter(function (b) {
-    return b.status !== 'cancelled' && b.doctorId === doctorId &&
+    return b.status === 'booked' && b.doctorId === doctorId &&
       b.dateStr === dateStr && b.time === time;
   }).length;
 }
@@ -109,9 +109,9 @@ function computeRemaining(doctor, dateStr, time, bookings) {
  */
 function generateSlots(doctor, dateStr, bookings, now) {
   const date = parseDateStr(dateStr);
-  if (doctor.workdays.indexOf(date.getDay()) === -1) return [];
+  if (toDateStr(date) !== dateStr || doctor.workdays.indexOf(date.getDay()) === -1) return [];
   const current = now || new Date();
-  const isToday = dateStr === toDateStr(current);
+  const today = toDateStr(current);
   const nowMinutes = current.getHours() * 60 + current.getMinutes();
   const slots = [];
   doctor.periods.forEach(function (period) {
@@ -120,7 +120,7 @@ function generateSlots(doctor, dateStr, bookings, now) {
       const slotMinutes = hm[0] * 60 + hm[1];
       const remaining = computeRemaining(doctor, dateStr, time, bookings);
       let status = 'available';
-      if (isToday && slotMinutes <= nowMinutes) status = 'past';
+      if (dateStr < today || (dateStr === today && slotMinutes <= nowMinutes)) status = 'past';
       else if (remaining <= 0) status = 'full';
       slots.push({
         id: doctor.id + '|' + dateStr + '|' + time,
@@ -161,9 +161,10 @@ function validateBookingForm(input) {
   const data = input || {};
   const errors = {};
   const name = String(data.name || '').trim();
-  if (name.length < 2 || name.length > 20) {
+  const nameLength = Array.from(name).length;
+  if (nameLength < 2 || nameLength > 20) {
     errors.name = '姓名需为 2–20 个字符';
-  } else if (!/^[一-龥A-Za-z·\s]+$/.test(name)) {
+  } else if (!/^[\p{Script=Han}A-Za-z·]+$/u.test(name) || !/[\p{Script=Han}A-Za-z]/u.test(name)) {
     errors.name = '姓名只能包含中文、字母与间隔号';
   }
   const phone = String(data.phone || '').trim();
@@ -178,14 +179,15 @@ function validateBookingForm(input) {
     errors.visitType = '请选择就诊类型（初诊 / 复诊 / 体检咨询）';
   }
   if (!data.doctorId) errors.doctorId = '请选择医生';
-  if (!data.dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(data.dateStr)) {
-    errors.dateStr = '请选择就诊日期';
+  if (typeof data.dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.dateStr) ||
+      toDateStr(parseDateStr(data.dateStr)) !== data.dateStr) {
+    errors.dateStr = '请选择有效的就诊日期';
   }
-  if (!data.time || !/^\d{2}:\d{2}$/.test(data.time)) {
-    errors.time = '请选择就诊时段';
+  if (typeof data.time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(data.time)) {
+    errors.time = '请选择有效的就诊时段';
   }
   const note = String(data.note || '');
-  if (note.length > 200) errors.note = '症状备注不能超过 200 字';
+  if (Array.from(note).length > 200) errors.note = '症状备注不能超过 200 字';
   return { valid: Object.keys(errors).length === 0, errors: errors };
 }
 
@@ -195,8 +197,8 @@ function validateBookingForm(input) {
  */
 function findDuplicate(bookings, candidate) {
   const found = (bookings || []).filter(function (b) {
-    return b.status !== 'cancelled' &&
-      b.phone === candidate.phone &&
+    return b.status === 'booked' &&
+      String(b.phone).trim() === String(candidate.phone).trim() &&
       b.doctorId === candidate.doctorId &&
       b.dateStr === candidate.dateStr &&
       b.time === candidate.time;
@@ -228,6 +230,7 @@ function generateQueueNumber(period, indexInPeriod, alreadyBooked) {
 
 /** 号源统计：给定医生列表与日期，汇总时段数 / 可约数 / 余号总数 / 满号数 */
 function summarizeSlots(doctors, dateStr, bookings, now) {
+  now = now || new Date();
   const summary = { doctorCount: 0, slotCount: 0, availableCount: 0, fullCount: 0, pastCount: 0, remainingTotal: 0 };
   (doctors || []).forEach(function (doctor) {
     const slots = generateSlots(doctor, dateStr, bookings, now);
@@ -244,6 +247,41 @@ function summarizeSlots(doctors, dateStr, bookings, now) {
   return summary;
 }
 
+/** 在已有记录中分配唯一预约号，已取消预约仍保留原编号。 */
+function allocateBookingId(dateStr, seed, bookings) {
+  const initial = generateBookingId(dateStr, seed);
+  const used = new Set((bookings || []).map(function (b) { return b.id; }));
+  if (!used.has(initial)) return initial;
+  const prefix = initial.slice(0, -4);
+  const start = parseInt(initial.slice(-4), 36);
+  const space = Math.pow(36, 4);
+  for (let i = 1; i <= used.size && i < space; i += 1) {
+    const suffix = ((start + i) % space).toString(36).toUpperCase().padStart(4, '0');
+    if (!used.has(prefix + suffix)) return prefix + suffix;
+  }
+  return null;
+}
+
+/** 同一医生、日期和上下午分别排队，取消释放容量但保留原排队号。 */
+function allocateQueueNumber(doctor, slot, bookings) {
+  const used = new Set();
+  (bookings || []).forEach(function (b) {
+    if (b.doctorId === doctor.id && b.dateStr === slot.dateStr) used.add(b.queueNumber);
+  });
+  SLOT_TEMPLATES[slot.period].forEach(function (time, index) {
+    const count = baseBooked(doctor, slot.dateStr, time);
+    for (let i = 0; i < count; i += 1) {
+      used.add(generateQueueNumber(slot.period, index, i));
+    }
+  });
+  const start = Number(generateQueueNumber(slot.period, slot.indexInPeriod, 0).slice(1)) - 1;
+  for (let i = 0; i < 999; i += 1) {
+    const number = generateQueueNumber(slot.period, 0, (start + i) % 999);
+    if (!used.has(number)) return number;
+  }
+  return null;
+}
+
 function departmentName(id) {
   const found = DEPARTMENTS.filter(function (d) { return d.id === id; })[0];
   return found ? found.name : id;
@@ -257,7 +295,7 @@ function initApp() {
     keyword: '',
     dateStr: toDateStr(new Date()),
     selected: null, // { doctor, slot }
-    bookings: loadBookings(),
+    bookings: [],
     pendingConfirm: null,
   };
 
@@ -278,50 +316,133 @@ function initApp() {
     toast: document.getElementById('toast'),
   };
 
-  function loadBookings() {
+  let memoryOnly = false;
+  let lastRaw;
+  let writing = false;
+  let toastTimer;
+
+  function useMemory(reason) {
+    memoryOnly = true;
+    document.getElementById('storage-warning').textContent = reason + '。后续预约和取消仅在当前页面有效，刷新后会丢失。';
+  }
+
+  function readBookings() {
+    if (memoryOnly) return false;
+    let raw;
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter(function (b) {
-        return b && typeof b === 'object' &&
-          typeof b.id === 'string' && typeof b.doctorId === 'string' &&
-          /^\d{4}-\d{2}-\d{2}$/.test(b.dateStr || '') &&
-          /^\d{2}:\d{2}$/.test(b.time || '') &&
-          typeof b.phone === 'string' && typeof b.name === 'string';
-      }).map(function (b) {
-        b.doctorName = b.doctorName || '未知医生';
-        b.departmentName = b.departmentName || '';
-        b.visitType = b.visitType || '';
-        b.periodName = b.periodName || (b.period === 'pm' ? '下午' : '上午');
-        b.queueNumber = b.queueNumber || '-';
-        b.fee = typeof b.fee === 'number' ? b.fee : 0;
-        if (b.status !== 'cancelled') b.status = 'booked';
-        return b;
-      });
+      raw = window.localStorage.getItem(STORAGE_KEY);
     } catch (err) {
-      return [];
+      useMemory('本机存储不可用');
+      return false;
+    }
+    if (raw === lastRaw) return false;
+    try {
+      const parsed = raw === null ? [] : JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new TypeError('预约数据格式无效');
+      const ids = new Set();
+      let damaged = false;
+      const records = parsed.filter(function (b) {
+        if (!b || typeof b !== 'object' || Array.isArray(b) ||
+            typeof b.id !== 'string' || !b.id || ids.has(b.id) ||
+            typeof b.doctorId !== 'string' || typeof b.dateStr !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(b.dateStr) || typeof b.time !== 'string' ||
+            typeof b.phone !== 'string' || !/^1[3-9]\d{9}$/.test(b.phone.trim()) ||
+            typeof b.name !== 'string' || !b.name.trim() ||
+            (b.status != null && b.status !== 'booked' && b.status !== 'cancelled')) return false;
+        const doctor = DOCTORS.find(function (d) { return d.id === b.doctorId; });
+        const date = parseDateStr(b.dateStr);
+        if (!doctor || toDateStr(date) !== b.dateStr || doctor.workdays.indexOf(date.getDay()) === -1) return false;
+        const period = doctor.periods.find(function (p) { return SLOT_TEMPLATES[p].indexOf(b.time) !== -1; });
+        if (!period) return false;
+        ids.add(b.id);
+        if (!/^BK-\d{8}-[A-Z0-9]{4}$/.test(b.id) ||
+            typeof b.queueNumber !== 'string' || !/^[AP]\d{3}$/.test(b.queueNumber) ||
+            VISIT_TYPES.indexOf(b.visitType) === -1) damaged = true;
+        b.phone = b.phone.trim();
+        b.name = b.name.trim();
+        b.doctorName = doctor.name;
+        b.departmentName = departmentName(doctor.departmentId);
+        b.period = period;
+        b.periodName = period === 'pm' ? '下午' : '上午';
+        b.visitType = VISIT_TYPES.indexOf(b.visitType) === -1 ? '' : b.visitType;
+        b.queueNumber = typeof b.queueNumber === 'string' ? b.queueNumber : '-';
+        b.fee = doctor.fee;
+        b.status = b.status === 'cancelled' ? 'cancelled' : 'booked';
+        return true;
+      });
+      if (damaged || records.length !== parsed.length) {
+        useMemory('部分本机预约记录损坏，已停止写入原数据');
+        state.bookings.forEach(function (previous) {
+          if (!ids.has(previous.id)) records.push(previous);
+        });
+      }
+      state.bookings = records;
+      lastRaw = raw;
+      return true;
+    } catch (err) {
+      useMemory('本机预约数据损坏，已保留原始存储内容');
+      return false;
     }
   }
 
-  let storageWarned = false;
-  function saveBookings() {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state.bookings));
-    } catch (err) {
-      if (!storageWarned) {
-        storageWarned = true;
-        window.setTimeout(function () {
-          showToast('本机存储不可用，预约仅保留在当前页面，刷新后会丢失。');
-        }, 4500);
+  /* 写入前再次核对存储快照。返回 false 时尚未修改内存或持久化数据。 */
+  function saveBookings(next) {
+    if (!memoryOnly) {
+      try {
+        const raw = JSON.stringify(next);
+        if (window.localStorage.getItem(STORAGE_KEY) !== lastRaw) return false;
+        window.localStorage.setItem(STORAGE_KEY, raw);
+        lastRaw = raw;
+      } catch (err) {
+        useMemory('本机存储写入失败，可能已达到容量上限');
       }
     }
+    state.bookings = next;
+    return true;
   }
 
   function showToast(message) {
+    window.clearTimeout(toastTimer);
     els.toast.textContent = message;
-    els.toast.hidden = false;
-    window.setTimeout(function () { els.toast.hidden = true; }, 4200);
+    toastTimer = window.setTimeout(function () { els.toast.textContent = ''; }, 5200);
+  }
+
+  /* 支持 Web Locks 时，将同源页面的读取、核验和写入串行化。 */
+  async function changeBookings(action) {
+    if (writing) return;
+    writing = true;
+    const button = document.getElementById('confirm-submit');
+    const restoreButton = document.activeElement === button;
+    if (button) button.disabled = true;
+    let started = false;
+    function run() {
+      started = true;
+      /* 只有写入前发现快照变化才重试，且每次均重新核验业务条件。 */
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (action() !== false) return;
+      }
+      const pending = state.pendingConfirm;
+      const valid = refreshAvailability(true, pending);
+      if (!pending || valid) showToast('预约记录正在变化，本次未写入，请核对后重试。');
+    }
+    try {
+      try {
+        const locks = !memoryOnly && window.navigator.locks;
+        if (locks && typeof locks.request === 'function') {
+          await locks.request(STORAGE_KEY, run);
+          return;
+        }
+      } catch (err) {
+        if (started) throw err;
+      }
+      run();
+    } catch (err) {
+      showToast('操作未能正常完成，请在我的预约中核对记录。');
+    } finally {
+      writing = false;
+      if (button) button.disabled = false;
+      if (restoreButton && state.pendingConfirm && document.activeElement === document.body) button?.focus();
+    }
   }
 
   function escapeHtml(str) {
@@ -337,28 +458,28 @@ function initApp() {
       const active = state.departmentId === t.id;
       return '<button type="button" aria-pressed="' + active + '"' +
         ' class="dept-tab' + (active ? ' is-active' : '') + '"' +
-        ' data-dept="' + t.id + '">' + escapeHtml(t.name) + '</button>';
+        ' data-dept="' + t.id + '" aria-label="' + escapeHtml(t.name) + '"' +
+        (t.desc ? ' title="' + escapeHtml(t.desc) + '"' : '') + '>' + escapeHtml(t.name) + '</button>';
     }).join('');
   }
 
   /* ---- 14 天日期选择 ---- */
-  function renderDateStrip() {
-    const days = getNextDays(new Date(), BOOKING_WINDOW_DAYS);
+  function renderDateStrip(now) {
+    const days = getNextDays(now || new Date(), BOOKING_WINDOW_DAYS);
     els.dateStrip.innerHTML = days.map(function (d) {
       const active = state.dateStr === d.dateStr;
-      const tag = d.offset === 0 ? '今天' : (d.offset === 1 ? '明天' : d.weekdayName);
+      const tag = (d.offset === 0 ? '今天 ' : (d.offset === 1 ? '明天 ' : '')) + d.weekdayName;
       return '<button type="button" class="date-chip' + (active ? ' is-active' : '') + '"' +
         ' data-date="' + d.dateStr + '" aria-pressed="' + active + '"' +
-        ' aria-label="' + d.label + ' ' + d.weekdayName + '">' +
+        ' aria-label="' + d.dateStr.slice(0, 4) + '年' + d.label + ' ' + tag + '">' +
         '<span class="date-chip__tag">' + tag + '</span>' +
-        '<span class="date-chip__label">' + d.label + '</span>' +
-        '<span class="date-chip__tag">' + d.weekdayName + '</span></button>';
+        '<span class="date-chip__label">' + d.label + '</span></button>';
     }).join('');
   }
 
   /* ---- 号源统计 ---- */
-  function renderStats(visibleDoctors) {
-    const s = summarizeSlots(visibleDoctors, state.dateStr, state.bookings, new Date());
+  function renderStats(visibleDoctors, now) {
+    const s = summarizeSlots(visibleDoctors, state.dateStr, state.bookings, now);
     els.stats.innerHTML =
       '<span>当前筛选下出诊医生 <strong>' + s.doctorCount + '</strong> 位</span>' +
       '<span>时段 <strong>' + s.slotCount + '</strong> 个</span>' +
@@ -381,16 +502,21 @@ function initApp() {
       ' data-period="' + slot.period + '"' +
       (disabled ? ' disabled aria-disabled="true"' : '') +
       ' aria-pressed="' + !!selected + '"' +
-      ' aria-label="' + doctor.name + ' ' + slot.periodName + ' ' + slot.time + '，' + hint + '">' +
+      ' aria-label="' + escapeHtml(doctor.name) + ' ' + slot.dateStr + ' ' + slot.periodName + ' ' + slot.time + '，' + hint + '">' +
       '<span class="slot__time">' + label + '</span>' +
       '<span class="slot__hint">' + hint + '</span></button>';
   }
 
-  function renderDoctors() {
+  function renderDoctors(now) {
+    now = now || new Date();
     const visible = filterDoctors(DOCTORS, {
       departmentId: state.departmentId, keyword: state.keyword,
     });
-    renderStats(visible);
+    if (state.selected && visible.indexOf(state.selected.doctor) === -1) {
+      clearSelection();
+      renderPanel();
+    }
+    renderStats(visible, now);
     if (!visible.length) {
       els.doctorList.innerHTML = '';
       els.emptyState.hidden = false;
@@ -399,7 +525,7 @@ function initApp() {
     }
     els.emptyState.hidden = true;
     els.doctorList.innerHTML = visible.map(function (doctor) {
-      const slots = generateSlots(doctor, state.dateStr, state.bookings, new Date());
+      const slots = generateSlots(doctor, state.dateStr, state.bookings, now);
       const avatar = doctor.name.slice(0, 1);
       let slotsHtml;
       if (!slots.length) {
@@ -430,7 +556,7 @@ function initApp() {
   /* ---- 预约面板 ---- */
   function renderPanel() {
     if (!state.selected) {
-      els.panelSummary.innerHTML = '<p class="panel__placeholder">先在左侧选择医生与时段，再填写就诊人信息。</p>';
+      els.panelSummary.innerHTML = '<p class="panel__placeholder">请先在医生列表中选择可预约时段，再填写就诊人信息。</p>';
       return;
     }
     const doctor = state.selected.doctor;
@@ -451,13 +577,13 @@ function initApp() {
       input.setAttribute('aria-invalid', message ? 'true' : 'false');
       input.classList.toggle('is-invalid', !!message);
     }
-    if (errorEl) errorEl.textContent = message || '';
+    if (errorEl && errorEl.textContent !== (message || '')) errorEl.textContent = message || '';
   }
 
   function readForm() {
     const f = els.form.elements;
     return {
-      name: f.name.value, phone: f.phone.value, age: f.age.value,
+      name: f.name.value.trim(), phone: f.phone.value.trim(), age: f.age.value.trim(),
       visitType: f.visitType.value, note: f.note.value,
       doctorId: state.selected ? state.selected.doctor.id : '',
       dateStr: state.selected ? state.selected.slot.dateStr : '',
@@ -483,34 +609,41 @@ function initApp() {
       return '<div class="confirm-row"><dt>' + escapeHtml(r[0]) + '</dt><dd>' +
         escapeHtml(r[1]) + '</dd></div>';
     }).join('');
+    els.form.hidden = true;
     els.confirmBox.hidden = false;
-    els.confirmBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    document.getElementById('confirm-submit').focus();
+    els.panel.scrollTop = 0;
+    const title = document.getElementById('confirm-title');
+    title.focus({ preventScroll: true });
+    title.scrollIntoView({ block: 'nearest' });
   }
 
   /* ---- 我的预约 ---- */
-  function renderMyBookings() {
+  function hasStarted(booking, now) {
+    const current = toDateStr(now) + ' ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+    return booking.dateStr + ' ' + booking.time <= current;
+  }
+
+  function renderMyBookings(now) {
+    now = now || new Date();
     const sorted = state.bookings.slice().sort(function (a, b) {
       return (a.dateStr + a.time).localeCompare(b.dateStr + b.time);
     });
     els.myEmpty.hidden = sorted.length > 0;
-    const nowKey = toDateStr(new Date()) + ' ' +
-      pad2(new Date().getHours()) + ':' + pad2(new Date().getMinutes());
     els.myList.innerHTML = sorted.map(function (b) {
       const cancelled = b.status === 'cancelled';
-      const expired = !cancelled && (b.dateStr + ' ' + b.time) <= nowKey;
+      const expired = !cancelled && hasStarted(b, now);
       const statusText = cancelled ? '已取消' : (expired ? '已过期' : '待就诊');
-      return '<li class="booking-item' + (cancelled ? ' is-cancelled' : '') + '">' +
+      return '<li id="booking-entry-' + escapeHtml(b.id) + '" tabindex="-1" class="booking-item' + (cancelled ? ' is-cancelled' : '') + '">' +
         '<div class="booking-item__main">' +
         '<p class="booking-item__title">' + escapeHtml(b.doctorName) + ' · ' +
         escapeHtml(b.departmentName) + ' · ' + escapeHtml(b.visitType) + '</p>' +
-        '<p class="booking-item__meta">' + b.dateStr + ' ' + escapeHtml(b.periodName) + ' ' +
-        b.time + ' · 就诊人 ' + escapeHtml(b.name) + ' · ' + escapeHtml(b.phone) + '</p>' +
+        '<p class="booking-item__meta">' + escapeHtml(b.dateStr) + ' ' + escapeHtml(b.periodName) + ' ' +
+        escapeHtml(b.time) + ' · 就诊人 ' + escapeHtml(b.name) + ' · ' + escapeHtml(b.phone) + '</p>' +
         '<p class="booking-item__meta">预约号 <strong>' + escapeHtml(b.id) + '</strong>' +
         ' · 排队号 <strong>' + escapeHtml(b.queueNumber) + '</strong>' +
         ' · 状态 ' + statusText + '</p>' +
-        '<p class="booking-item__meta">挂号费 ¥' + b.fee +
-        '（到院支付）· 请提前 15 分钟凭预约号到院签到</p></div>' +
+        '<p class="booking-item__meta">挂号费 ¥' + escapeHtml(b.fee) +
+        (cancelled || expired ? '' : '（到院支付，本站不收款）· 请提前 15 分钟凭预约号到院签到') + '</p></div>' +
         (cancelled || expired ? '' :
           '<button type="button" class="btn btn--ghost" data-cancel="' + escapeHtml(b.id) +
           '" aria-label="取消预约 ' + escapeHtml(b.id) + '">取消预约</button>') +
@@ -518,12 +651,129 @@ function initApp() {
     }).join('');
   }
 
-  function renderAll() {
-    renderDeptTabs();
-    renderDateStrip();
-    renderDoctors();
-    renderPanel();
-    renderMyBookings();
+  function closeConfirm() {
+    state.pendingConfirm = null;
+    els.confirmBox.hidden = true;
+    els.confirmSummary.textContent = '';
+    els.form.hidden = false;
+  }
+
+  function duplicateMessage(booking) {
+    return '该手机号已预约同一医生同一时段（预约号 ' + booking.id + '），请勿重复提交。';
+  }
+
+  function validateField(field) {
+    const data = readForm();
+    const result = validateBookingForm(data);
+    const duplicate = field === 'phone' && !result.errors.phone && state.selected && findDuplicate(state.bookings, data);
+    setFieldError(field, duplicate ? duplicateMessage(duplicate) : result.errors[field] || '');
+  }
+
+  function clearSelection() {
+    closeConfirm();
+    state.selected = null;
+    setFieldError('time', '');
+    if (els.form.elements.phone.getAttribute('aria-invalid') === 'true') validateField('phone');
+  }
+
+  function focusPicker() {
+    const target = (!els.emptyState.hidden && els.search) ||
+      els.doctorList.querySelector('.slot:not([disabled])') ||
+      els.dateStrip.querySelector('[aria-pressed="true"]') || els.search;
+    target.focus();
+  }
+
+  function focusBooking(id) {
+    const item = document.getElementById('booking-entry-' + id);
+    if (!item) return;
+    item.focus({ preventScroll: true });
+    item.scrollIntoView({ block: 'center' });
+  }
+
+  function restoreRenderedFocus(active) {
+    if (!active || active.isConnected || !active.dataset) return;
+    let replacement;
+    if (active.dataset.date) {
+      replacement = els.dateStrip.querySelector('[data-date="' + active.dataset.date + '"]') ||
+        els.dateStrip.querySelector('[aria-pressed="true"]');
+    } else if (active.dataset.doctor) {
+      replacement = els.doctorList.querySelector('.slot[data-doctor="' + active.dataset.doctor + '"][data-time="' + active.dataset.time + '"]:not([disabled])');
+      if (!replacement) replacement = els.dateStrip.querySelector('[aria-pressed="true"]');
+    } else if (active.dataset.cancel) {
+      const record = document.getElementById('booking-entry-' + active.dataset.cancel);
+      replacement = record ? record.querySelector('button') || record : document.getElementById('my-title');
+    } else if (active.id) {
+      replacement = document.getElementById(active.id);
+    }
+    if (replacement) replacement.focus({ preventScroll: true });
+  }
+
+  let firstDay = '';
+  let lastPeriod = '';
+
+  /* 使用同一时刻和同一份预约记录核验时段、统计和预约状态。 */
+  function refreshAvailability(force, candidate) {
+    const changed = readBookings();
+    const now = new Date();
+    const today = toDateStr(now);
+    const period = today + '|' + Math.floor((now.getHours() * 60 + now.getMinutes()) / 30);
+    const timeChanged = lastPeriod !== period;
+    if (!force && !changed && !timeChanged && !candidate) return !!state.selected;
+    lastPeriod = period;
+    const active = document.activeElement;
+    const checking = !!candidate || els.confirmBox.contains(active);
+    if (firstDay !== today) {
+      firstDay = today;
+      const days = getNextDays(now, BOOKING_WINDOW_DAYS);
+      if (!days.some(function (d) { return d.dateStr === state.dateStr; })) state.dateStr = today;
+      renderDateStrip(now);
+    }
+    const data = candidate || state.pendingConfirm;
+    const duplicate = data && findDuplicate(state.bookings, data);
+    let problem = '';
+    if (state.selected) {
+      const selected = state.selected;
+      const fresh = generateSlots(selected.doctor, selected.slot.dateStr, state.bookings, now)
+        .find(function (s) { return s.time === selected.slot.time; });
+      if (selected.slot.dateStr !== state.dateStr || !fresh) {
+        problem = '原就诊日期或时段已不可用，请重新选择。';
+      } else if (fresh.status === 'past') {
+        problem = '该时段已经开始，请选择其他时段。';
+      } else if (fresh.status !== 'available' || fresh.remaining < 1) {
+        problem = '该时段已经满号，请选择其他时段。';
+      }
+      if (problem) {
+        clearSelection();
+        setFieldError('time', problem);
+      } else {
+        selected.slot = fresh;
+      }
+    }
+    if (duplicate) {
+      if (state.pendingConfirm) closeConfirm();
+      setFieldError('phone', duplicateMessage(duplicate));
+    } else if (els.form.elements.phone.getAttribute('aria-invalid') === 'true') {
+      validateField('phone');
+    }
+    if (!candidate || changed || timeChanged || problem || duplicate) {
+      renderDoctors(now);
+      renderPanel();
+      renderMyBookings(now);
+    }
+    if (duplicate || problem) showToast(duplicate ? duplicateMessage(duplicate) : problem);
+    if (checking && duplicate) {
+      els.form.elements.phone.focus();
+    } else if (checking && problem) {
+      focusPicker();
+    } else {
+      restoreRenderedFocus(active);
+    }
+    return !!state.selected && !duplicate && !problem;
+  }
+
+  function monitorClock() {
+    refreshAvailability(false);
+    window.setTimeout(monitorClock, 60000 - Date.now() % 60000);
   }
 
   /* ---- 事件绑定 ---- */
@@ -545,12 +795,11 @@ function initApp() {
   els.dateStrip.addEventListener('click', function (event) {
     const btn = event.target.closest('[data-date]');
     if (!btn) return;
-    state.dateStr = btn.getAttribute('data-date');
-    state.selected = null;
-    els.confirmBox.hidden = true;
+    const nextDate = btn.getAttribute('data-date');
+    if (nextDate !== state.dateStr) clearSelection();
+    state.dateStr = nextDate;
     renderDateStrip();
-    renderDoctors();
-    renderPanel();
+    refreshAvailability(true);
     const again = els.dateStrip.querySelector('[data-date="' + state.dateStr + '"]');
     if (again) again.focus();
   });
@@ -558,6 +807,13 @@ function initApp() {
   els.doctorList.addEventListener('click', function (event) {
     const btn = event.target.closest('.slot:not([disabled])');
     if (!btn) return;
+    const previousDate = state.dateStr;
+    refreshAvailability(false);
+    if (previousDate !== state.dateStr) {
+      showToast('预约日期已更新，请重新选择时段。');
+      focusPicker();
+      return;
+    }
     const doctor = DOCTORS.filter(function (d) {
       return d.id === btn.getAttribute('data-doctor');
     })[0];
@@ -566,96 +822,130 @@ function initApp() {
       return s.time === btn.getAttribute('data-time');
     })[0];
     if (!slot || slot.status !== 'available') {
+      clearSelection();
+      refreshAvailability(true);
+      setFieldError('time', '该时段已不可预约，请重新选择。');
       showToast('该时段已不可预约，请重新选择。');
-      renderDoctors();
+      focusPicker();
       return;
     }
+    clearSelection();
     state.selected = { doctor: doctor, slot: slot };
-    els.confirmBox.hidden = true;
-    setFieldError('time', '');
     renderDoctors();
     renderPanel();
-    const again = els.doctorList.querySelector(
-      '.slot[data-doctor="' + doctor.id + '"][data-time="' + slot.time + '"]');
-    if (again) again.focus({ preventScroll: true });
-    els.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    els.panel.scrollTop = 0;
+    const firstField = els.form.elements.name;
+    firstField.focus({ preventScroll: true });
+    firstField.scrollIntoView({ block: 'center', inline: 'nearest' });
   });
 
   ['name', 'phone', 'age', 'visitType', 'note'].forEach(function (field) {
     const input = els.form.elements[field];
     if (!input) return;
-    input.addEventListener('blur', function () {
-      const result = validateBookingForm(readForm());
-      setFieldError(field, result.errors[field] || '');
+    input.addEventListener('blur', function () { validateField(field); });
+    input.addEventListener('input', function () {
+      if (state.pendingConfirm) closeConfirm();
+      if (field === 'note' || input.getAttribute('aria-invalid') === 'true') validateField(field);
     });
-    input.addEventListener('input', function () { setFieldError(field, ''); });
+    if (field === 'visitType') input.addEventListener('change', function () { validateField(field); });
   });
+
+  /* 保留原生 maxlength，并在浏览器截断输入前按 Unicode 码点核对备注。 */
+  function guardNoteLength(event) {
+    if (event.isComposing || !event.cancelable) return;
+    const note = event.currentTarget;
+    let text = event.data;
+    if (event.clipboardData) text = event.clipboardData.getData('text/plain');
+    if (event.dataTransfer) text = event.dataTransfer.getData('text/plain');
+    if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') text = '\n';
+    if (typeof text !== 'string' || !text) return;
+    text = text.replace(/\r\n?/g, '\n');
+    const from = note.selectionStart;
+    const to = note.selectionEnd;
+    const next = note.value.slice(0, from) + text + note.value.slice(to);
+    if (next.length <= note.maxLength) return;
+    event.preventDefault();
+    if (next.length > note.maxLength * 2 || Array.from(next).length > note.maxLength) {
+      setFieldError('note', '症状备注不能超过 200 字，本次输入未添加。');
+      return;
+    }
+    /* 代理对占两个 UTF-16 单元，实际字符数仍符合上限时保留完整字符。 */
+    note.setRangeText(text, from, to, 'end');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  els.form.elements.note.addEventListener('beforeinput', guardNoteLength);
+  els.form.elements.note.addEventListener('paste', guardNoteLength);
 
   els.form.addEventListener('submit', function (event) {
     event.preventDefault();
+    if (state.pendingConfirm) return;
+    if (!state.selected) {
+      setFieldError('time', '请先选择医生与就诊时段。');
+      showToast('请先选择医生与就诊时段。');
+      focusPicker();
+      return;
+    }
     const data = readForm();
     const result = validateBookingForm(data);
     ['name', 'phone', 'age', 'visitType', 'note'].forEach(function (field) {
       setFieldError(field, result.errors[field] || '');
     });
-    if (!state.selected) {
-      showToast('请先选择医生与就诊时段。');
-      return;
-    }
     if (!result.valid) {
       const firstBad = els.form.querySelector('[aria-invalid="true"]');
       if (firstBad) firstBad.focus();
       return;
     }
-    const duplicate = findDuplicate(state.bookings, data);
-    if (duplicate) {
-      setFieldError('phone', '该手机号已预约同一医生同一时段（预约号 ' + duplicate.id + '），请勿重复提交');
-      els.form.elements.phone.focus();
-      return;
-    }
+    if (!refreshAvailability(true, data)) return;
+    data.note = data.note.trim();
+    data.age = String(Number(data.age));
     state.pendingConfirm = data;
     showConfirm(data);
   });
 
   document.getElementById('confirm-back').addEventListener('click', function () {
-    els.confirmBox.hidden = true;
-    state.pendingConfirm = null;
+    closeConfirm();
+    els.panel.scrollTop = 0;
+    els.form.elements.name.focus();
   });
 
   document.getElementById('confirm-submit').addEventListener('click', function () {
     const data = state.pendingConfirm;
-    if (!data || !state.selected) return;
-    /* 提交前二次核验：余号与重复（防确认期间状态变化） */
+    if (!data || !state.selected || writing) return;
+    changeBookings(function () {
+      if (data !== state.pendingConfirm || !state.selected) return;
+      const selected = state.selected;
+      if (data.doctorId !== selected.doctor.id || data.dateStr !== selected.slot.dateStr || data.time !== selected.slot.time) {
+        clearSelection();
+        refreshAvailability(true);
+        showToast('预约时段已变化，请重新选择并核对。');
+        focusPicker();
+        return;
+      }
+      /* 在写入操作内部重新读取存储，核对余号、时间及重复预约。 */
+      if (!refreshAvailability(true, data)) return;
+      return commitBooking(data);
+    });
+  });
+
+  function commitBooking(data) {
     const doctor = state.selected.doctor;
     const slot = state.selected.slot;
-    const fresh = generateSlots(doctor, slot.dateStr, state.bookings, new Date())
-      .filter(function (s) { return s.time === slot.time; })[0];
-    if (!fresh || fresh.status !== 'available') {
-      showToast(fresh && fresh.status === 'past'
-        ? '该时段已经开始，请选择其他时段。'
-        : '该时段刚刚满号，请选择其他时段。');
-      els.confirmBox.hidden = true;
-      renderDoctors();
+    const seed = data.phone + '|' + doctor.id + '|' + slot.time + '|' + Date.now();
+    const bookingId = allocateBookingId(slot.dateStr, seed, state.bookings);
+    const queueNumber = allocateQueueNumber(doctor, slot, state.bookings);
+    if (!bookingId || !queueNumber) {
+      const message = '当前可用编号已用尽，请选择其他日期或上下午时段。';
+      clearSelection();
+      refreshAvailability(true);
+      setFieldError('time', message);
+      showToast(message);
+      const dateButton = els.dateStrip.querySelector('[aria-pressed="true"]');
+      if (dateButton) dateButton.focus();
       return;
-    }
-    if (findDuplicate(state.bookings, data)) {
-      showToast('检测到重复预约，已拦截提交。');
-      els.confirmBox.hidden = true;
-      return;
-    }
-    const already = doctor.slotCapacity -
-      computeRemaining(doctor, slot.dateStr, slot.time, state.bookings);
-    let bookingId = generateBookingId(slot.dateStr,
-      data.phone + '|' + doctor.id + '|' + slot.time + '|' + Date.now());
-    let idTry = 0;
-    while (state.bookings.some(function (b) { return b.id === bookingId; })) {
-      idTry += 1;
-      bookingId = generateBookingId(slot.dateStr,
-        data.phone + '|' + doctor.id + '|' + slot.time + '|' + Date.now() + '|' + idTry);
     }
     const booking = {
       id: bookingId,
-      queueNumber: generateQueueNumber(slot.period, slot.indexInPeriod, already),
+      queueNumber: queueNumber,
       doctorId: doctor.id,
       doctorName: doctor.name,
       departmentName: departmentName(doctor.departmentId),
@@ -672,38 +962,63 @@ function initApp() {
       status: 'booked',
       createdAt: new Date().toISOString(),
     };
-    state.bookings.push(booking);
-    saveBookings();
-    state.pendingConfirm = null;
-    state.selected = null;
-    els.confirmBox.hidden = true;
+    if (!saveBookings(state.bookings.concat(booking))) return false;
+    clearSelection();
     els.form.reset();
-    renderDoctors();
-    renderPanel();
-    renderMyBookings();
+    ['name', 'phone', 'age', 'visitType', 'note'].forEach(function (field) {
+      setFieldError(field, '');
+    });
+    refreshAvailability(true);
     showToast('预约成功！预约号 ' + booking.id + '，排队号 ' + booking.queueNumber +
-      '，请提前 15 分钟到院。');
-    document.getElementById('my-bookings-section')
-      .scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  });
+      '。请提前 15 分钟到院签到，到院支付。' + (memoryOnly ? '记录仅在当前页有效。' : ''));
+    focusBooking(booking.id);
+  }
 
   els.myList.addEventListener('click', function (event) {
     const btn = event.target.closest('[data-cancel]');
-    if (!btn) return;
+    if (!btn || writing) return;
     const id = btn.getAttribute('data-cancel');
-    const booking = state.bookings.filter(function (b) { return b.id === id; })[0];
-    if (!booking || booking.status === 'cancelled') return;
+    const booking = state.bookings.find(function (b) { return b.id === id; });
+    if (!booking || booking.status !== 'booked') return;
+    if (hasStarted(booking, new Date())) {
+      refreshAvailability(true);
+      showToast('该预约时段已经开始，无法取消。');
+      return;
+    }
     if (!window.confirm('确定取消预约 ' + id + ' 吗？取消后号源将释放。')) return;
-    booking.status = 'cancelled';
-    booking.cancelledAt = new Date().toISOString();
-    saveBookings();
-    renderDoctors();
-    renderPanel();
-    renderMyBookings();
-    showToast('已取消预约 ' + id + '，号源已释放。');
+    changeBookings(function () {
+      readBookings();
+      const current = state.bookings.find(function (b) { return b.id === id; });
+      const now = new Date();
+      if (!current || current.status !== 'booked' || hasStarted(current, now) ||
+          current.doctorId !== booking.doctorId || current.dateStr !== booking.dateStr ||
+          current.time !== booking.time || current.phone !== booking.phone) {
+        refreshAvailability(true);
+        showToast('预约已取消、已开始或记录已变化，本次未重复释放号源。');
+        return;
+      }
+      const next = state.bookings.map(function (b) {
+        return b === current ? { ...b, status: 'cancelled', cancelledAt: now.toISOString() } : b;
+      });
+      if (!saveBookings(next)) return false;
+      refreshAvailability(true);
+      showToast('已取消预约 ' + id + '，号源已释放。' + (memoryOnly ? '更改仅在当前页有效。' : ''));
+      focusBooking(id);
+    });
   });
 
-  renderAll();
+  window.addEventListener('storage', function (event) {
+    if (event.key === STORAGE_KEY || event.key === null) refreshAvailability(false);
+  });
+  function resume() {
+    if (!document.hidden) refreshAvailability(false);
+  }
+  window.addEventListener('focus', resume);
+  window.addEventListener('pageshow', resume);
+  document.addEventListener('visibilitychange', resume);
+  renderDeptTabs();
+  monitorClock();
+  document.getElementById('review-submit').disabled = false;
 }
 
 if (typeof document !== 'undefined') {
@@ -735,6 +1050,8 @@ if (typeof module !== 'undefined' && module.exports) {
     findDuplicate: findDuplicate,
     generateBookingId: generateBookingId,
     generateQueueNumber: generateQueueNumber,
+    allocateBookingId: allocateBookingId,
+    allocateQueueNumber: allocateQueueNumber,
     summarizeSlots: summarizeSlots,
     departmentName: departmentName,
   };
